@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>音楽スケール コード進行 エクスプローラー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen p-4">
+<div class="max-w-2xl mx-auto">
+  <h1 class="text-2xl font-bold text-purple-400 mb-6 text-center">🎵 コード進行エクスプローラー</h1>
+
+  <div class="bg-gray-800 rounded-xl p-5 mb-4">
+    <div class="grid grid-cols-2 gap-4 mb-4">
+      <div>
+        <label class="block text-sm text-gray-400 mb-1">キー</label>
+        <select id="keySelect"
+          class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-white focus:outline-none"
+          aria-label="キー選択" onchange="updateScale()">
+          <option>C</option><option>C#</option><option>D</option><option>D#</option>
+          <option>E</option><option>F</option><option>F#</option><option>G</option>
+          <option>G#</option><option>A</option><option>A#</option><option>B</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-sm text-gray-400 mb-1">スケール</label>
+        <select id="scaleSelect"
+          class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-white focus:outline-none"
+          aria-label="スケール選択" onchange="updateScale()">
+          <option value="major">メジャー</option>
+          <option value="minor">ナチュラルマイナー</option>
+          <option value="dorian">ドリアン</option>
+          <option value="mixolydian">ミクソリディアン</option>
+          <option value="pentatonic">メジャーペンタトニック</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="bg-gray-900 rounded-lg p-3 mb-4">
+      <div class="text-sm text-gray-400 mb-1">構成音</div>
+      <div id="scaleNotes" class="flex flex-wrap gap-2"></div>
+    </div>
+
+    <div>
+      <div class="text-sm text-gray-400 mb-2">ダイアトニックコード（クリックで再生）</div>
+      <div id="chordButtons" class="grid grid-cols-7 gap-2"></div>
+    </div>
+  </div>
+
+  <div class="bg-gray-800 rounded-xl p-5 mb-4">
+    <div class="text-sm text-gray-400 mb-2">コード進行プリセット</div>
+    <div class="grid grid-cols-2 gap-2" id="presets"></div>
+  </div>
+
+  <div class="bg-gray-800 rounded-xl p-5">
+    <div class="text-sm text-gray-400 mb-2">現在の音（<span id="playingChord" class="text-purple-300">-</span>）</div>
+    <div id="playingNotes" class="flex gap-2 flex-wrap min-h-8"></div>
+    <div class="mt-3 flex items-center gap-2">
+      <div id="visualizer" class="flex gap-1 items-end h-10">
+        <div class="w-2 bg-purple-500 rounded" style="height:4px" id="v0"></div>
+        <div class="w-2 bg-purple-500 rounded" style="height:4px" id="v1"></div>
+        <div class="w-2 bg-purple-500 rounded" style="height:4px" id="v2"></div>
+        <div class="w-2 bg-purple-500 rounded" style="height:4px" id="v3"></div>
+      </div>
+      <span class="text-xs text-gray-500">Web Audio API</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const SCALES = {
+  major:      {intervals:[0,2,4,5,7,9,11], chordTypes:['maj','min','min','maj','maj','min','dim'], label:'I II III IV V VI VII'},
+  minor:      {intervals:[0,2,3,5,7,8,10], chordTypes:['min','dim','maj','min','min','maj','maj'], label:'i ii° III iv v VI VII'},
+  dorian:     {intervals:[0,2,3,5,7,9,10], chordTypes:['min','min','maj','maj','min','dim','maj'], label:'i ii III IV v vi° VII'},
+  mixolydian: {intervals:[0,2,4,5,7,9,10], chordTypes:['maj','min','dim','maj','min','min','maj'], label:'I ii iii° IV v vi VII'},
+  pentatonic: {intervals:[0,2,4,7,9],       chordTypes:['maj','min','min','maj','min'], label:'I ii iii V vi'},
+};
+const CHORD_COLORS = ['bg-red-700','bg-orange-700','bg-yellow-700','bg-green-700','bg-blue-700','bg-indigo-700','bg-purple-700'];
+const ROMAN = ['I','II','III','IV','V','VI','VII'];
+const CHORD_INTERVALS = { maj:[0,4,7], min:[0,3,7], dim:[0,3,6] };
+
+let audioCtx = null;
+let currentOscillators = [];
+
+function getAudioCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function noteFreq(note, octave=4) {
+  const idx = NOTE_NAMES.indexOf(note);
+  return 440 * Math.pow(2, (idx - 9 + (octave - 4) * 12) / 12);
+}
+
+function playChord(notes, chordName) {
+  const ctx = getAudioCtx();
+  currentOscillators.forEach(o => { try { o.stop(); } catch(e){} });
+  currentOscillators = [];
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0, ctx.currentTime);
+  gain.gain.linearRampToValueAtTime(0.15, ctx.currentTime + 0.05);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 2.0);
+  gain.connect(ctx.destination);
+
+  notes.forEach((note, i) => {
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.value = noteFreq(note, i === notes.length - 1 ? 5 : 4);
+    osc.connect(gain);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 2.0);
+    currentOscillators.push(osc);
+  });
+
+  document.getElementById('playingChord').textContent = chordName;
+  const playDiv = document.getElementById('playingNotes');
+  playDiv.innerHTML = '';
+  notes.forEach(n => {
+    const span = document.createElement('span');
+    span.textContent = n;
+    span.className = 'bg-purple-700 px-3 py-1 rounded-full text-sm font-bold';
+    playDiv.appendChild(span);
+  });
+
+  animateViz();
+}
+
+function animateViz() {
+  let frame = 0;
+  const interval = setInterval(() => {
+    for (let i = 0; i < 4; i++) {
+      const h = Math.random() * 36 + 4;
+      document.getElementById('v' + i).style.height = h + 'px';
+    }
+    frame++;
+    if (frame > 40) {
+      clearInterval(interval);
+      for (let i = 0; i < 4; i++) document.getElementById('v' + i).style.height = '4px';
+    }
+  }, 50);
+}
+
+function updateScale() {
+  const keyIdx = NOTE_NAMES.indexOf(document.getElementById('keySelect').value);
+  const scaleName = document.getElementById('scaleSelect').value;
+  const scale = SCALES[scaleName];
+  const notes = scale.intervals.map(i => NOTE_NAMES[(keyIdx + i) % 12]);
+
+  const notesDiv = document.getElementById('scaleNotes');
+  notesDiv.innerHTML = '';
+  notes.forEach(n => {
+    const span = document.createElement('span');
+    span.textContent = n;
+    span.className = 'bg-gray-700 px-3 py-1 rounded-full text-sm font-semibold text-white';
+    notesDiv.appendChild(span);
+  });
+
+  const chordDiv = document.getElementById('chordButtons');
+  chordDiv.innerHTML = '';
+  notes.forEach((root, i) => {
+    if (i >= scale.chordTypes.length) return;
+    const type = scale.chordTypes[i];
+    const chordNotes = CHORD_INTERVALS[type].map(interval => NOTE_NAMES[(NOTE_NAMES.indexOf(root) + interval) % 12]);
+    const chordName = root + (type === 'maj' ? '' : type === 'min' ? 'm' : '°');
+    const btn = document.createElement('button');
+    btn.textContent = ROMAN[i] + '\n' + chordName;
+    btn.className = `${CHORD_COLORS[i]} hover:opacity-80 text-white font-bold py-3 rounded-lg text-xs whitespace-pre-line transition`;
+    btn.setAttribute('aria-label', `コード ${chordName} を再生`);
+    btn.onclick = () => playChord(chordNotes, chordName);
+    chordDiv.appendChild(btn);
+  });
+
+  buildPresets(keyIdx, scaleName, notes, scale);
+}
+
+function buildPresets(keyIdx, scaleName, notes, scale) {
+  const presetDiv = document.getElementById('presets');
+  presetDiv.innerHTML = '';
+
+  const progressions = [
+    { label: 'I - IV - V - I', degrees: [0, 3, 4, 0] },
+    { label: 'I - V - vi - IV', degrees: [0, 4, 5, 3] },
+    { label: 'ii - V - I', degrees: [1, 4, 0] },
+    { label: 'I - vi - IV - V', degrees: [0, 5, 3, 4] },
+  ];
+
+  progressions.forEach(prog => {
+    const btn = document.createElement('button');
+    btn.className = 'bg-gray-700 hover:bg-gray-600 text-left px-3 py-2 rounded-lg transition';
+    btn.setAttribute('aria-label', `コード進行 ${prog.label} を再生`);
+
+    const chords = prog.degrees.filter(d => d < notes.length).map(d => ({
+      root: notes[d],
+      type: scale.chordTypes[d] || 'maj',
+    }));
+    const chordLabels = chords.map(c => c.root + (c.type === 'maj' ? '' : c.type === 'min' ? 'm' : '°')).join(' - ');
+
+    const title = document.createElement('div');
+    title.textContent = prog.label;
+    title.className = 'text-xs text-gray-400 mb-0.5';
+    const chord = document.createElement('div');
+    chord.textContent = chordLabels;
+    chord.className = 'text-sm font-bold text-purple-300';
+    btn.appendChild(title);
+    btn.appendChild(chord);
+
+    btn.onclick = async () => {
+      for (const c of chords) {
+        const chordNotes = CHORD_INTERVALS[c.type].map(interval => NOTE_NAMES[(NOTE_NAMES.indexOf(c.root) + interval) % 12]);
+        const chordName = c.root + (c.type === 'maj' ? '' : c.type === 'min' ? 'm' : '°');
+        playChord(chordNotes, chordName);
+        await new Promise(r => setTimeout(r, 800));
+      }
+    };
+    presetDiv.appendChild(btn);
+  });
+}
+
+updateScale();
+</script>
+</body>
+</html>
